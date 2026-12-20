@@ -1,0 +1,23 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: python3 -m pip install -e ".[dev]"
+      - name: Lint source and tests
+        run: ruff check src tests
+      - name: Run pytest suite
+        run: MPLBACKEND=Agg python3 -m pytest -v
+      - name: Smoke test unified benchmark CLI
+        run: MPLBACKEND=Agg PYTHONPATH=src python3 -m charlm.benchmark --steps 100 --models bigram mlp wavenet
