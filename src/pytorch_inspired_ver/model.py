@@ -1,48 +1,57 @@
 import torch
 import torch.nn.functional as F
 
+try:
+    from .layers import BatchNorm1d, Linear, Tanh
+except ImportError:
+    from layers import BatchNorm1d, Linear, Tanh
+
+
 class NameGenerator:
-    def __init__(self, vocab_size, block_size, n_embd=10, n_hidden=100):
+    def __init__(self, vocab_size, block_size, n_embd=10, n_hidden=100, seed=2147483647):
         self.vocab_size = vocab_size
         self.block_size = block_size
-        self.g = torch.Generator().manual_seed(2147483647)
-        
-        # Embedding matrix
+        self.training = True
+        self.g = torch.Generator().manual_seed(seed)
+
         self.C = torch.randn((vocab_size, n_embd), generator=self.g)
-        
-        # Network layers
-        from layers import Linear, BatchNorm1d, Tanh
+
         self.layers = [
-            Linear(n_embd * block_size, n_hidden, bias=False, generator=self.g), 
-            BatchNorm1d(n_hidden), 
+            Linear(n_embd * block_size, n_hidden, bias=False, generator=self.g),
+            BatchNorm1d(n_hidden),
             Tanh(),
-            Linear(n_hidden, n_hidden, bias=False, generator=self.g), 
-            BatchNorm1d(n_hidden), 
+            Linear(n_hidden, n_hidden, bias=False, generator=self.g),
+            BatchNorm1d(n_hidden),
             Tanh(),
-            Linear(n_hidden, n_hidden, bias=False, generator=self.g), 
-            BatchNorm1d(n_hidden), 
+            Linear(n_hidden, n_hidden, bias=False, generator=self.g),
+            BatchNorm1d(n_hidden),
             Tanh(),
-            Linear(n_hidden, n_hidden, bias=False, generator=self.g), 
-            BatchNorm1d(n_hidden), 
+            Linear(n_hidden, n_hidden, bias=False, generator=self.g),
+            BatchNorm1d(n_hidden),
             Tanh(),
-            Linear(n_hidden, n_hidden, bias=False, generator=self.g), 
-            BatchNorm1d(n_hidden), 
+            Linear(n_hidden, n_hidden, bias=False, generator=self.g),
+            BatchNorm1d(n_hidden),
             Tanh(),
-            Linear(n_hidden, vocab_size, bias=False, generator=self.g), 
-            BatchNorm1d(vocab_size)
+            Linear(n_hidden, vocab_size, bias=False, generator=self.g),
+            BatchNorm1d(vocab_size),
         ]
 
-        # Initialize layer parameters
         with torch.no_grad():
             self.layers[-1].gamma *= 0.1
-            for layer in self.layers[:-1]:
-                if isinstance(layer, Linear):
-                    layer.weight *= 1.0
 
-        # Collect all parameters
         self.parameters = [self.C] + [p for layer in self.layers for p in layer.parameters()]
         for p in self.parameters:
             p.requires_grad = True
+
+    def train(self, mode=True):
+        self.training = mode
+        for layer in self.layers:
+            if hasattr(layer, "training"):
+                layer.training = mode
+        return self
+
+    def eval(self):
+        return self.train(False)
 
     def forward(self, X):
         emb = self.C[X]
@@ -52,44 +61,46 @@ class NameGenerator:
         return x
 
     def train_step(self, Xb, Yb, lr=0.1):
-        # Forward pass
+        self.train(True)
         x = self.forward(Xb)
         loss = F.cross_entropy(x, Yb)
 
-        # Backward pass
         for p in self.parameters:
             p.grad = None
         loss.backward()
 
-        # Update
-        for p in self.parameters:
-            p.data += -lr * p.grad
+        with torch.no_grad():
+            for p in self.parameters:
+                p -= lr * p.grad
 
         return loss.item()
 
-    def generate_names(self, num_names=20, max_length=10, itos=None):
+    @torch.no_grad()
+    def generate_names(self, num_names=20, max_length=20, itos=None, temperature=1.0, seed=2147483647):
+        if temperature <= 0:
+            raise ValueError("temperature must be positive")
+        was_training = self.training
+        self.eval()
+        g = torch.Generator().manual_seed(seed)
         generated_names = []
-        for _ in range(num_names):
-            context = [0] * self.block_size
-            out = []
-            while True:
-                emb = self.C[torch.tensor([context])]
-                x = emb.view(emb.shape[0], -1)
-                for layer in self.layers:
-                    x = layer(x)
-                
-                # Add temperature and clipping to prevent inf/nan
-                logits = x / 1.0  # optional temperature
-                probs = F.softmax(torch.clip(logits, min=-10, max=10), dim=1)
-                ix = torch.multinomial(probs, num_samples=1).item()
-                
-                context = context[1:] + [ix]
-                out.append(ix)
-                
-                if ix == 0 or len(out) >= max_length:
-                    break
-            
-            if itos:
-                generated_names.append(''.join(itos[i] for i in out))
-        
+        try:
+            for _ in range(num_names):
+                context = [0] * self.block_size
+                out = []
+                while len(out) < max_length:
+                    logits = self.forward(torch.tensor([context], dtype=torch.long)) / temperature
+                    probs = F.softmax(torch.clamp(logits, min=-20, max=20), dim=1)
+                    ix = torch.multinomial(probs, num_samples=1, generator=g).item()
+                    if ix == 0:
+                        break
+                    out.append(ix)
+                    context = context[1:] + [ix]
+
+                if itos:
+                    generated_names.append("".join(itos[i] for i in out))
+                else:
+                    generated_names.append(out)
+        finally:
+            self.train(was_training)
+
         return generated_names
