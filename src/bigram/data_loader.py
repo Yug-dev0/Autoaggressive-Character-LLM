@@ -1,8 +1,12 @@
+import pathlib
+
+
 def load_names(file_path):
-    """Load names from a text file."""
+    """Load non-empty stripped names from a UTF-8 text file."""
+    path = pathlib.Path(file_path)
     try:
-        with open(file_path, 'r') as f:
-            return f.read().splitlines()
+        with path.open("r", encoding="utf-8") as f:
+            return [line.strip() for line in f if line.strip()]
     except FileNotFoundError:
         print(f"Error: Could not find file {file_path}")
         return []
