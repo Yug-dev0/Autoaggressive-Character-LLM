@@ -25,4 +25,14 @@ Thumbs.db
 # Logs and checkpoints
 *.log
 *.ckpt
+*.pt
+*.pth
 checkpoints/
+
+# Testing, lint & packaging
+.pytest_cache/
+.ruff_cache/
+.coverage
+build/
+dist/
+*.egg-info/
