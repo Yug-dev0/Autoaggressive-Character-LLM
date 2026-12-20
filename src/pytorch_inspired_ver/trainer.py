@@ -1,53 +1,73 @@
-import torch
 import matplotlib.pyplot as plt
-from model import NameGenerator
+import torch
 import torch.nn.functional as F
 
-def train_model(Xtr, Ytr, Xdev, Ydev, Xte, Yte, vocab_size, block_size):
+try:
+    from .model import NameGenerator
+except ImportError:
+    from model import NameGenerator
+
+
+def train_model(
+    Xtr,
+    Ytr,
+    Xdev,
+    Ydev,
+    Xte,
+    Yte,
+    vocab_size,
+    block_size,
+    max_steps=1001,
+    batch_size=32,
+    lr_decay_after=150000,
+    show_plot=True,
+    save_plot=None,
+    verbose=True,
+):
     model = NameGenerator(vocab_size, block_size)
+    model.train(True)
     lossi = []
-    
-    max_steps = 200000
-    batch_size = 32
+
     g = torch.Generator().manual_seed(2147483647)
 
     for i in range(max_steps):
-        # Minibatch
         ix = torch.randint(0, Xtr.shape[0], (batch_size,), generator=g)
         Xb, Yb = Xtr[ix], Ytr[ix]
 
-        # Learning rate decay
-        lr = 0.1 if i < 150000 else 0.01
-        
-        # Train step
+        lr = 0.1 if i < lr_decay_after else 0.01
         loss = model.train_step(Xb, Yb, lr)
         lossi.append(loss)
 
-        # Periodic logging
-        if i % 10000 == 0:
-            print(f'{i:7d}/{max_steps:7d}: {loss:.4f}')
+        if verbose and i % 10000 == 0:
+            print(f"{i:7d}/{max_steps:7d}: {loss:.4f}")
 
-        # Early stopping for demonstration
-        if i >= 1000:
-            break
-
-    # Plotting
-    plt.figure(figsize=(10, 4))
-    plt.plot(lossi)
-    plt.title('Training Loss')
-    plt.show()
+    if show_plot or save_plot:
+        fig = plt.figure(figsize=(10, 4))
+        plt.plot(lossi)
+        plt.title("Training Loss")
+        plt.xlabel("Step")
+        plt.ylabel("Loss")
+        if save_plot:
+            fig.savefig(save_plot, dpi=150)
+        if show_plot:
+            plt.show()
+        else:
+            plt.close(fig)
 
     return model
 
+
+@torch.no_grad()
 def evaluate_splits(model, Xtr, Ytr, Xdev, Ydev, Xte, Yte):
-    model.layers[-1].training = False
-    
-    for split, (X, Y) in [('train', (Xtr, Ytr)), 
-                          ('val', (Xdev, Ydev)), 
-                          ('test', (Xte, Yte))]:
-        emb = model.C[X]
-        x = emb.view(emb.shape[0], -1)
-        for layer in model.layers:
-            x = layer(x)
-        loss = F.cross_entropy(x, Y)
-        print(f'{split} loss: {loss.item()}')
+    was_training = getattr(model, "training", True)
+    model.eval()
+    results = {}
+    try:
+        for split, (X, Y) in [("train", (Xtr, Ytr)), ("val", (Xdev, Ydev)), ("test", (Xte, Yte))]:
+            logits = model.forward(X)
+            loss = F.cross_entropy(logits, Y).item()
+            results[split] = loss
+            print(f"{split} loss: {loss:.4f}")
+    finally:
+        model.train(was_training)
+    return results
