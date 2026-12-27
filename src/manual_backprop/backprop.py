@@ -90,3 +90,60 @@ class ManualMLPBatchNorm:
             "logits": logits,
         }
         return logits, loss, cache
+
+    @torch.no_grad()
+    def backward(self, Y: torch.Tensor, cache: dict[str, torch.Tensor]) -> list[torch.Tensor]:
+        """Compute exact analytical gradients `[dC, dW1, db1, dW2, db2, dbngain, dbnbias]` without autograd."""
+        X = cache["X"]
+        n = X.shape[0]
+        if n <= 1:
+            raise ValueError("Manual batchnorm backward requires batch size > 1")
+
+        emb = cache["emb"]
+        embcat = cache["embcat"]
+        bnvar_inv = cache["bnvar_inv"]
+        bnraw = cache["bnraw"]
+        h = cache["h"]
+        logits = cache["logits"]
+
+        # Cross-entropy gradient: (softmax(logits) - one_hot(Y)) / n
+        dlogits = F.softmax(logits, dim=1)
+        dlogits[torch.arange(n), Y] -= 1.0
+        dlogits /= n
+
+        # Output linear layer
+        dW2 = h.T @ dlogits
+        db2 = dlogits.sum(0)
+        dh = dlogits @ self.W2.T
+
+        # Tanh non-linearity
+        dhpreact = (1.0 - h**2) * dh
+
+        # BatchNorm scale & shift + normalized variance backward pass (Bessel's correction n - 1)
+        dbngain = (bnraw * dhpreact).sum(0, keepdim=True)
+        dbnbias = dhpreact.sum(0, keepdim=True)
+        dhprebn = (
+            self.bngain
+            * bnvar_inv
+            / n
+            * (
+                n * dhpreact
+                - dhpreact.sum(0)
+                - (n / (n - 1)) * bnraw * (dhpreact * bnraw).sum(0)
+            )
+        )
+
+        # Hidden linear layer
+        dW1 = embcat.T @ dhprebn
+        db1 = dhprebn.sum(0)
+        dembcat = dhprebn @ self.W1.T
+
+        # Embedding lookup scatter-add
+        demb = dembcat.view(emb.shape)
+        dC = torch.zeros_like(self.C)
+        for k in range(X.shape[0]):
+            for j in range(X.shape[1]):
+                dC[X[k, j]] += demb[k, j]
+
+        return [dC, dW1, db1, dW2, db2, dbngain, dbnbias]
+
