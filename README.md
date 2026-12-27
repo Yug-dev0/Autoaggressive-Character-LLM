@@ -7,7 +7,8 @@
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![PyTorch](https://img.shields.io/badge/PyTorch-2.x-EE4C2C?logo=pytorch&logoColor=white)](https://pytorch.org/)
 [![Dataset](https://img.shields.io/badge/Dataset-32%2C033%20Names-10B981)](data/names.txt)
-[![Architectures](https://img.shields.io/badge/Architectures-5%20Implementations-6366F1)](src/)
+[![Architectures](https://img.shields.io/badge/Architectures-7%20Implementations-6366F1)](src/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 </div>
 
@@ -15,9 +16,9 @@
 
 ## Project Overview
 
-This repository explores **autoregressive character-level language modeling** in PyTorch, progressing step by step from foundational probabilistic baselines to deep hierarchical architectures trained on [32,033 names](data/names.txt) (`27`-character vocabulary: `a`–`z` plus `.` as the start/end boundary token).
+This repository explores **autoregressive character-level language modeling** in PyTorch, progressing step by step from foundational probabilistic baselines to deep hierarchical architectures and a causal Transformer trained on [32,033 names](data/names.txt) (`27`-character vocabulary: `a`–`z` plus `.` as the start/end boundary token).
 
-Given the previous $k$ characters as context, each model predicts a probability distribution over the next character and samples one character at a time to generate new, realistic name-like words. Along the way, the project covers **Bengio-style character embeddings**, **Kaiming initialization**, **Batch Normalization diagnostics**, **manual backpropagation without `loss.backward()`**, **modular PyTorch-style layers**, and a **DeepMind WaveNet-inspired hierarchical model** achieving **1.9915 validation NLL loss**.
+Given the previous $k$ characters as context, each model predicts a probability distribution over the next character and samples one character at a time to generate new, realistic name-like words. Alongside the step-by-step scripts (`src/bigram` through `src/wave_net`), the project includes an **explicit analytical backpropagation implementation** without `loss.backward()` (`src/manual_backprop`), a **unified `charlm` library** (`src/charlm`) featuring a **Causal Transformer**, cosine LR scheduling, checkpointing, top-$k$ / prompt-conditioned sampling, diagnostics, and an automated `pytest` + GitHub Actions CI suite.
 
 ---
 
@@ -107,6 +108,16 @@ Inspired by DeepMind's 2016 WaveNet paper, `NameGeneratorModel` expands the cont
 
 ---
 
+### 5. Analytical Manual Backpropagation ([`src/manual_backprop`](src/manual_backprop/))
+Bridges the manual-gradient notebook with runnable Python modules (`ManualMLPBatchNorm`, `grad_check.py`): computes exact analytical gradients through Cross-Entropy, output Linear, `tanh`, BatchNorm1d (with Bessel's correction), hidden Linear, and Embedding scatter-add without calling `loss.backward()`, verified against PyTorch `autograd` within `~1e-8` max absolute difference.
+
+---
+
+### 6. Unified `charlm` Package & Causal Transformer ([`src/charlm`](src/charlm/))
+Provides a clean, composable `torch.nn.Module` library with a shared vocabulary (`CharVocab`), deterministic splits (`DataSplits`), model registry (`bigram`, `mlp`, `deep_mlp`, `wavenet`, `transformer`), multi-head `CausalSelfAttention` decoder, cosine/step LR scheduling with gradient clipping & early stopping, checkpoint serialization, top-$k$ & prompt-conditioned sampling, NLL / perplexity / bits-per-character (BPC) metrics, and a cross-architecture benchmark runner.
+
+---
+
 ## Sample Generated Names
 
 Comparison of names sampled autoregressively from each trained model:
@@ -138,26 +149,27 @@ Comparison of names sampled autoregressively from each trained model:
 
 ```text
 .
+├── .github/workflows/ci.yml       # GitHub Actions lint, pytest, and smoke benchmark CI
 ├── data/
 │   └── names.txt                  # Training corpus (32,033 names)
 ├── images/                        # Architecture diagrams, diagnostics, heatmaps & benchmarks
-│   ├── acti.png
-│   ├── bengio.png
-│   ├── bigram.png
-│   ├── bigram_heatmap.png
-│   ├── embed2.png
-│   ├── gra.png
-│   ├── model_benchmark.png
-│   └── wavenet.png
 ├── notebooks/                     # 5 step-by-step Jupyter / Colab notebooks
-├── src/                           # Modular Python implementations
+├── scripts/
+│   └── generate_plots.py          # Headless benchmark chart generator
+├── src/                           # Python implementations & unified charlm library
 │   ├── bigram/                    # 1-character bigram neural model
+│   ├── charlm/                    # Unified library: Transformer, registry, Trainer, CLI, benchmark
+│   ├── manual_backprop/           # Analytical backprop (no loss.backward()) + autograd parity check
 │   ├── mlp/                       # Baseline 3-char MLP (Bengio et al.)
-│   ├── mlp_v2/                    # MLP with Kaiming init & BatchNorm
+│   ├── mlp_v2/                    # MLP with Kaiming init & eval-safe BatchNorm
 │   ├── pytorch_inspired_ver/      # Modular Linear/BatchNorm1d/Tanh deep MLP
 │   └── wave_net/                  # 8-char hierarchical WaveNet model
-├── requirements.txt               # Root dependencies (torch, matplotlib, numpy, jupyter)
-├── .gitignore
+├── tests/                         # Unit, gradient-parity, CLI, and hygiene pytest suite
+├── CONTRIBUTING.md
+├── LICENSE                        # MIT License (Yug Patel)
+├── Makefile                       # Convenience targets: test, benchmark, train, sample
+├── pyproject.toml                 # Package & pytest/ruff configuration
+├── requirements.txt               # Project dependencies (torch, matplotlib, numpy, jupyter, pytest)
 └── README.md
 ```
 
@@ -173,27 +185,48 @@ Comparison of names sampled autoregressively from each trained model:
 
 2. **Create a virtual environment & install dependencies**
    ```bash
-   python3 -m venv venv
-   source venv/bin/activate      # On Windows: venv\Scripts\activate
-   pip install -r requirements.txt
+   python3 -m venv .venv
+   source .venv/bin/activate      # On Windows: .venv\Scripts\activate
+   pip install -e ".[dev]"        # Or: pip install -r requirements.txt
    ```
 
-3. **Run any architecture**
+3. **Run the unified `charlm` CLI or cross-architecture benchmark**
    ```bash
-   cd src/wave_net               # Or: bigram, mlp, mlp_v2, pytorch_inspired_ver
-   python main.py
+   # Inspect corpus & registered models
+   PYTHONPATH=src python -m charlm.cli info
+
+   # Train any registered model (bigram | mlp | deep_mlp | wavenet | transformer) & save checkpoint
+   PYTHONPATH=src python -m charlm.cli train --model transformer --steps 2000 --save checkpoints/tx.pt
+
+   # Sample names from a saved checkpoint with temperature and top-k
+   PYTHONPATH=src python -m charlm.cli sample --checkpoint checkpoints/tx.pt --prompt "ar" --top-k 10 --num-names 10
+
+   # Benchmark all architectures under matched settings
+   PYTHONPATH=src python -m charlm.benchmark --steps 1000
+
+   # Verify manual analytical backpropagation against autograd
+   PYTHONPATH=src python -m manual_backprop.main --verify-grads
    ```
-   *(Tip: To run without opening interactive Matplotlib windows in `mlp`, `mlp_v2`, or `pytorch_inspired_ver`, prefix with `MPLBACKEND=Agg python main.py`.)*
+
+4. **Run any standalone chapter script or the test suite**
+   ```bash
+   # Standalone scripts support --steps and --no-plot
+   MPLBACKEND=Agg python src/wave_net/main.py --steps 1000 --no-plot
+
+   # Run the automated test suite
+   MPLBACKEND=Agg pytest -v
+   ```
 
 ---
 
-## Author
+## Author & License
 
 - **Name:** Yug Patel
 - **GitHub:** [Yug-dev0](https://github.com/Yug-dev0)
 - **Email:** yug.dev04@gmail.com
+- **License:** [MIT License](LICENSE)
 
 ## Acknowledgments
 
-- Built from scratch as an autoregressive character-level language model.
+- Built and maintained by **Yug Patel** (`@Yug-dev0`).
 - Architectural references: *A Neural Probabilistic Language Model* (Bengio et al., 2003) and *WaveNet: A Generative Model for Raw Audio* (van den Oord et al., 2016).
