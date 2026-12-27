@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+from typing import Any
 
 import torch
 import torch.nn as nn
@@ -221,4 +222,36 @@ class TransformerCharModel(nn.Module):
         x = self.drop(self.tok_emb(idx) + self.pos_emb(pos))
         x = self.blocks(x)
         return self.head(self.ln_f(x))
+
+
+MODEL_REGISTRY: dict[str, type[nn.Module]] = {
+    "bigram": BigramCharModel,
+    "mlp": MLPCharModel,
+    "deep_mlp": DeepMLPCharModel,
+    "wavenet": WaveNetCharModel,
+    "transformer": TransformerCharModel,
+}
+
+DEFAULT_MODEL_CONFIGS: dict[str, dict[str, Any]] = {
+    "bigram": {"block_size": 1},
+    "mlp": {"block_size": 3, "n_embd": 10, "n_hidden": 200},
+    "deep_mlp": {"block_size": 3, "n_embd": 12, "n_hidden": 128, "num_layers": 4},
+    "wavenet": {"block_size": 8, "n_embd": 24, "n_hidden": 128},
+    "transformer": {"block_size": 16, "n_embd": 64, "n_head": 4, "n_layer": 2},
+}
+
+
+def count_parameters(model: nn.Module) -> int:
+    """Return total number of trainable scalar parameters in `model`."""
+    return sum(p.numel() for p in model.parameters() if p.requires_grad)
+
+
+def build_model(name: str, vocab_size: int, **overrides: Any) -> nn.Module:
+    """Construct a registered character model by name using default hyperparameters + overrides."""
+    key = name.strip().lower()
+    if key not in MODEL_REGISTRY:
+        raise KeyError(f"Unknown model {name!r}; expected one of {tuple(MODEL_REGISTRY)}")
+    kwargs = {**DEFAULT_MODEL_CONFIGS[key], **{k: v for k, v in overrides.items() if v is not None}}
+    return MODEL_REGISTRY[key](vocab_size=vocab_size, **kwargs)
+
 
