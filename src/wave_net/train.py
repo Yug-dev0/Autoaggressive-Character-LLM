@@ -1,53 +1,74 @@
+import matplotlib.pyplot as plt
 import torch
 import torch.nn.functional as F
-import matplotlib.pyplot as plt
+
 
 class Trainer:
-    def __init__(self, model, dataset, max_steps=200000, batch_size=32):
+    def __init__(self, model, dataset, max_steps=200000, batch_size=32, lr_decay_after=150000, seed=2147483647):
         self.model = model
         self.dataset = dataset
         self.max_steps = max_steps
         self.batch_size = batch_size
+        self.lr_decay_after = lr_decay_after
+        self.seed = seed
         self.lossi = []
-    
-    def train(self):
+
+    def train(self, verbose=True):
+        self.model.train(True)
+        g = torch.Generator().manual_seed(self.seed)
         for i in range(self.max_steps):
-            # Minibatch
-            ix = torch.randint(0, self.dataset.Xtr.shape[0], (self.batch_size,))
+            ix = torch.randint(0, self.dataset.Xtr.shape[0], (self.batch_size,), generator=g)
             Xb, Yb = self.dataset.Xtr[ix], self.dataset.Ytr[ix]
-            
-            # Forward pass
+
             logits = self.model(Xb)
             loss = F.cross_entropy(logits, Yb)
-            
-            # Backward pass
+
             for p in self.model.parameters:
                 p.grad = None
             loss.backward()
-            
-            # Update
-            lr = 0.1 if i < 150000 else 0.01
-            for p in self.model.parameters:
-                p.data += -lr * p.grad
-            
-            # Track stats
-            if i % 10000 == 0:
-                print(f'{i:7d}/{self.max_steps:7d}: {loss.item():.4f}')
-            
+
+            lr = 0.1 if i < self.lr_decay_after else 0.01
+            with torch.no_grad():
+                for p in self.model.parameters:
+                    p -= lr * p.grad
+
+            if verbose and i % 10000 == 0:
+                print(f"{i:7d}/{self.max_steps:7d}: {loss.item():.4f}")
+
             self.lossi.append(loss.log10().item())
-        
+
         return self.lossi
-    
-    def plot_loss(self):
-        plt.plot(torch.tensor(self.lossi).view(-1, 1000).mean(1))
-        plt.title('Training Loss')
-        plt.xlabel('Iteration (per 1000 steps)')
-        plt.ylabel('Log Loss')
-        plt.show()
-    
-    def evaluate_loss(self, split='val'):
+
+    def plot_loss(self, save_path=None, show=True):
+        if not self.lossi:
+            return
+        fig = plt.figure()
+        t = torch.tensor(self.lossi)
+        if len(t) >= 1000:
+            bins = (len(t) // 1000) * 1000
+            plt.plot(t[:bins].view(-1, 1000).mean(1))
+            plt.xlabel("Iteration (per 1000 steps)")
+        else:
+            plt.plot(t)
+            plt.xlabel("Step")
+        plt.title("Training Loss")
+        plt.ylabel("Log Loss")
+        if save_path:
+            fig.savefig(save_path, dpi=150)
+        if show:
+            plt.show()
+        else:
+            plt.close(fig)
+
+    @torch.no_grad()
+    def evaluate_loss(self, split="val"):
         x, y = self.dataset.get_splits()[split]
-        with torch.no_grad():
+        was_training = getattr(self.model, "training", True)
+        self.model.eval()
+        try:
             logits = self.model(x)
-            loss = F.cross_entropy(logits, y)
-        print(f'{split} loss: {loss.item()}')
+            loss = F.cross_entropy(logits, y).item()
+        finally:
+            self.model.train(was_training)
+        print(f"{split} loss: {loss:.4f}")
+        return loss
