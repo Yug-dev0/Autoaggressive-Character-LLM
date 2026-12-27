@@ -28,6 +28,7 @@ def generate_name(
     max_length: int = 24,
     temperature: float = 1.0,
     top_k: int | None = None,
+    allow_empty: bool = False,
     generator: torch.Generator | None = None,
 ) -> str:
     """Sample a single word autoregressively from `model`, optionally conditioned on `prompt`."""
@@ -47,6 +48,8 @@ def generate_name(
         while len(generated) < max_length:
             x = torch.tensor([context[-block_size:]], dtype=torch.long, device=device)
             logits = extract_next_char_logits(model(x)) / temperature
+            if not allow_empty and not generated:
+                logits[:, eos_id] = float("-inf")
             logits = apply_top_k(torch.clamp(logits, min=-30.0, max=30.0), top_k)
             probs = F.softmax(logits, dim=-1)
             next_id = int(torch.multinomial(probs, num_samples=1, generator=generator).item())
