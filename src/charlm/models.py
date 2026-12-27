@@ -1,8 +1,11 @@
 """Unified nn.Module architectures for autoregressive character-level language modeling."""
 from __future__ import annotations
 
+import math
+
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 from .layers import ChannelBatchNorm1d, FlattenConsecutive, ResidualMLPBlock
 
@@ -138,4 +141,84 @@ class WaveNetCharModel(nn.Module):
     def forward(self, idx: torch.Tensor) -> torch.Tensor:
         x = self.emb(idx)
         return self.head(self.hierarchy(x))
+
+
+class CausalSelfAttention(nn.Module):
+    """Multi-head causal self-attention over character sequences."""
+
+    def __init__(self, n_embd: int, n_head: int, block_size: int, dropout: float = 0.0) -> None:
+        super().__init__()
+        if n_embd % n_head != 0:
+            raise ValueError(f"n_embd ({n_embd}) must be divisible by n_head ({n_head})")
+        self.n_head = n_head
+        self.head_dim = n_embd // n_head
+        self.qkv = nn.Linear(n_embd, 3 * n_embd, bias=False)
+        self.proj = nn.Linear(n_embd, n_embd)
+        self.attn_drop = nn.Dropout(dropout)
+        self.resid_drop = nn.Dropout(dropout)
+        mask = torch.tril(torch.ones(block_size, block_size)).view(1, 1, block_size, block_size)
+        self.register_buffer("mask", mask, persistent=False)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        b, t, c = x.shape
+        q, k, v = self.qkv(x).split(c, dim=2)
+        q = q.view(b, t, self.n_head, self.head_dim).transpose(1, 2)
+        k = k.view(b, t, self.n_head, self.head_dim).transpose(1, 2)
+        v = v.view(b, t, self.n_head, self.head_dim).transpose(1, 2)
+
+        att = (q @ k.transpose(-2, -1)) * (1.0 / math.sqrt(self.head_dim))
+        att = att.masked_fill(self.mask[:, :, :t, :t] == 0, float("-inf"))
+        att = self.attn_drop(F.softmax(att, dim=-1))
+        out = (att @ v).transpose(1, 2).contiguous().view(b, t, c)
+        return self.resid_drop(self.proj(out))
+
+
+class TransformerBlock(nn.Module):
+    """Pre-norm decoder block with causal attention and residual GELU MLP."""
+
+    def __init__(self, n_embd: int, n_head: int, block_size: int, dropout: float = 0.0) -> None:
+        super().__init__()
+        self.ln1 = nn.LayerNorm(n_embd)
+        self.attn = CausalSelfAttention(n_embd, n_head, block_size, dropout=dropout)
+        self.mlp = ResidualMLPBlock(n_embd, hidden_mult=4, dropout=dropout)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        x = x + self.attn(self.ln1(x))
+        return self.mlp(x)
+
+
+class TransformerCharModel(nn.Module):
+    """Compact causal decoder-only Transformer for autoregressive character modeling."""
+
+    def __init__(
+        self,
+        vocab_size: int,
+        block_size: int = 16,
+        n_embd: int = 64,
+        n_head: int = 4,
+        n_layer: int = 2,
+        dropout: float = 0.0,
+    ) -> None:
+        super().__init__()
+        self.vocab_size = vocab_size
+        self.block_size = block_size
+        self.tok_emb = nn.Embedding(vocab_size, n_embd)
+        self.pos_emb = nn.Embedding(block_size, n_embd)
+        self.drop = nn.Dropout(dropout)
+        self.blocks = nn.Sequential(
+            *[TransformerBlock(n_embd, n_head, block_size, dropout=dropout) for _ in range(n_layer)]
+        )
+        self.ln_f = nn.LayerNorm(n_embd)
+        self.head = nn.Linear(n_embd, vocab_size, bias=False)
+        with torch.no_grad():
+            self.head.weight *= 0.1
+
+    def forward(self, idx: torch.Tensor) -> torch.Tensor:
+        _, t = idx.shape
+        if t > self.block_size:
+            raise ValueError(f"Sequence length {t} exceeds block_size {self.block_size}")
+        pos = torch.arange(0, t, dtype=torch.long, device=idx.device)
+        x = self.drop(self.tok_emb(idx) + self.pos_emb(pos))
+        x = self.blocks(x)
+        return self.head(self.ln_f(x))
 
